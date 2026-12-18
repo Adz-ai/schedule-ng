@@ -3,6 +3,13 @@
 History
 -------
 
+Unreleased
+++++++++++
+
+- **Behaviour change:** jobs using pytz now select the first occurrence of a
+  repeated time in zones with negative DST, such as ``Europe/Dublin``. They
+  previously ran at the second occurrence, an hour later than zoneinfo jobs.
+
 1.5.0 (2026-10-10)
 ++++++++++++++++++
 

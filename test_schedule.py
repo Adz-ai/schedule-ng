@@ -1344,6 +1344,31 @@ class SchedulerTests(TestCase):
                 wall = datetime.datetime(2024, 10, 27, 2, 30)
                 self.assertEqual(schedule._localize(wall, tz), utc(2024, 10, 27, 0, 30))
 
+    def test_localize_negative_dst_fold(self):
+        try:
+            import pytz
+        except ModuleNotFoundError:
+            self.skipTest("pytz unavailable")
+        # Dublin uses negative DST in winter. DST status does not identify
+        # the earlier occurrence of 01:30 when the clock goes back.
+        wall = datetime.datetime(2024, 10, 27, 1, 30)
+        for tz in (ZoneInfo("Europe/Dublin"), pytz.timezone("Europe/Dublin")):
+            with self.subTest(tz=type(tz).__name__):
+                self.assertEqual(schedule._localize(wall, tz), utc(2024, 10, 27, 0, 30))
+
+    def test_localize_negative_dst_gap(self):
+        try:
+            import pytz
+        except ModuleNotFoundError:
+            self.skipTest("pytz unavailable")
+        # Preserve the working gap rule: skipped 01:30 moves to 02:30.
+        wall = datetime.datetime(2024, 3, 31, 1, 30)
+        for tz in (ZoneInfo("Europe/Dublin"), pytz.timezone("Europe/Dublin")):
+            with self.subTest(tz=type(tz).__name__):
+                moment = schedule._localize(wall, tz)
+                self.assertEqual(moment, utc(2024, 3, 31, 1, 30))
+                self.assertEqual(moment.astimezone(tz).hour, 2)
+
     def test_localize_after_fold(self):
         for tz in self.localize_timezones():
             with self.subTest(tz=type(tz).__name__):
@@ -1930,6 +1955,40 @@ class DaylightSavingTimeTests(TestCase):
             scheduler, TZ_BERLIN, utc(2024, 3, 30, 12), utc(2024, 4, 1, 12)
         )
         self.assertEqual(runs, [utc(2024, 3, 31, 1, 30), utc(2024, 4, 1, 0, 30)])
+
+    def test_negative_dst_job_runs_at_first_repeated_time(self):
+        try:
+            import pytz
+        except ModuleNotFoundError:
+            self.skipTest("pytz unavailable")
+        for tz in ("Europe/Dublin", ZoneInfo("Europe/Dublin")):
+            with self.subTest(tz=tz):
+                scheduler = schedule.Scheduler()
+                with mock_datetime(2024, 10, 26, 12, 0, zone=TZ_UTC):
+                    scheduler.every().day.at("01:30", tz).do(make_mock_job())
+                runs = poll_across(
+                    scheduler, TZ_UTC, utc(2024, 10, 26, 12), utc(2024, 10, 28, 12)
+                )
+                self.assertEqual(
+                    runs, [utc(2024, 10, 27, 0, 30), utc(2024, 10, 28, 1, 30)]
+                )
+
+    def test_negative_dst_job_moves_forward_through_gap(self):
+        try:
+            import pytz
+        except ModuleNotFoundError:
+            self.skipTest("pytz unavailable")
+        for tz in ("Europe/Dublin", ZoneInfo("Europe/Dublin")):
+            with self.subTest(tz=tz):
+                scheduler = schedule.Scheduler()
+                with mock_datetime(2024, 3, 30, 12, 0, zone=TZ_UTC):
+                    scheduler.every().day.at("01:30", tz).do(make_mock_job())
+                runs = poll_across(
+                    scheduler, TZ_UTC, utc(2024, 3, 30, 12), utc(2024, 4, 1, 12)
+                )
+                self.assertEqual(
+                    runs, [utc(2024, 3, 31, 1, 30), utc(2024, 4, 1, 0, 30)]
+                )
 
     def test_timezone_job_runs_once_when_local_clocks_go_back(self):
         # 01:30 UTC is 02:30 CET, during the second 02:00-03:00 hour in Berlin.
