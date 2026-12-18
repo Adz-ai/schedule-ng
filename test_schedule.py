@@ -390,6 +390,36 @@ class SchedulerTests(TestCase):
         with self.assertRaises(IntervalError):
             every(interval=2).sunday
 
+    def test_until_rejects_elapsed_deadline_in_repeated_hour(self):
+        with mock_datetime(2026, 10, 25, 2, 15, zone=TZ_BERLIN, fold=1):
+            deadline = datetime.datetime(
+                2026, 10, 25, 2, 30, tzinfo=ZoneInfo("Europe/Berlin"), fold=0
+            )
+            assert deadline.astimezone(datetime.timezone.utc) < datetime.datetime.now(
+                datetime.timezone.utc
+            )
+            with self.assertRaisesRegex(ScheduleValueError, "time in the past"):
+                every().minute.until(deadline)
+
+    def test_until_accepts_future_deadline_in_repeated_hour(self):
+        with mock_datetime(2026, 10, 25, 2, 45, zone=TZ_BERLIN, fold=0):
+            deadline = datetime.datetime(
+                2026, 10, 25, 2, 15, tzinfo=ZoneInfo("Europe/Berlin"), fold=1
+            )
+            assert deadline.astimezone(datetime.timezone.utc) > datetime.datetime.now(
+                datetime.timezone.utc
+            )
+            job = every().minute.until(deadline)
+            assert job.cancel_after is deadline
+
+    def test_until_accepts_equal_deadline_in_repeated_hour(self):
+        with mock_datetime(2026, 10, 25, 2, 15, zone=TZ_BERLIN, fold=1):
+            deadline = datetime.datetime(
+                2026, 10, 25, 2, 15, tzinfo=ZoneInfo("Europe/Berlin"), fold=1
+            )
+            job = every().minute.until(deadline)
+            assert job.cancel_after is deadline
+
     def test_until_timezone_aware_datetime(self):
         utc = datetime.timezone.utc
         # Local time is Berlin (UTC+1 in January), so 12:00 local is 11:00 UTC.

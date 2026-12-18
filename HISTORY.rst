@@ -3,6 +3,13 @@
 History
 -------
 
+Unreleased
+++++++++++
+
+- Validate ``until()`` deadlines in UTC. During the hour repeated when daylight
+  saving time ends, a future aware deadline is accepted and an elapsed aware
+  deadline is rejected even if their wall-clock times suggest the opposite.
+
 1.5.0 (2026-10-10)
 ++++++++++++++++++
 
