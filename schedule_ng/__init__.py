@@ -773,7 +773,8 @@ class Job:
                 "until() takes a string, datetime.datetime, datetime.timedelta, "
                 "datetime.time parameter"
             )
-        if cancel_after.astimezone(_UTC) < _now_utc():
+        now = _now_utc() if cancel_after.tzinfo is not None else datetime.datetime.now()
+        if cancel_after < now:
             raise ScheduleValueError(
                 "Cannot schedule a job to run until a time in the past"
             )
