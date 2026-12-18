@@ -89,6 +89,7 @@ class Scheduler:
 
     def __init__(self) -> None:
         self.jobs: list[Job] = []
+        self._running = False
         # Serializes run_pending() so that several threads polling the same
         # scheduler don't run a due job more than once. Re-entrant, so a job
         # may call run_pending() itself.
@@ -101,6 +102,7 @@ class Scheduler:
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
+        self._running = False
         self._lock = threading.RLock()
 
     def run_pending(self) -> None:
@@ -114,12 +116,19 @@ class Scheduler:
         between but only once.
 
         It is safe to call run_pending() on the same scheduler from several
-        threads: a due job runs once.
+        threads: a due job runs once. A call from a job already being run by
+        this method returns without starting another poll.
         """
         with self._lock:
-            runnable_jobs = (job for job in self.jobs if job.should_run)
-            for job in sorted(runnable_jobs):
-                self._run_job(job)
+            if self._running:
+                return
+            self._running = True
+            try:
+                runnable_jobs = (job for job in self.jobs if job.should_run)
+                for job in sorted(runnable_jobs):
+                    self._run_job(job)
+            finally:
+                self._running = False
 
     def run_all(self, delay_seconds: float = 0) -> None:
         """

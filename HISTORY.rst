@@ -3,6 +3,14 @@
 History
 -------
 
+Unreleased
+++++++++++
+
+- Behaviour change: calling ``run_pending()`` from a job already being run by
+  that scheduler returns without starting a nested poll. This prevents the due
+  job from recursively running itself; the original poll still runs the other
+  due jobs. A job exception still propagates, and later polls can retry it.
+
 1.5.0 (2026-10-10)
 ++++++++++++++++++
 

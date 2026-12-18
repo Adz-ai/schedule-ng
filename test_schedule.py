@@ -1436,6 +1436,53 @@ class SchedulerTests(TestCase):
         job.run()
         assert calls == [None]
 
+    def test_due_job_can_call_run_pending(self):
+        scheduler = schedule.Scheduler()
+        calls = []
+
+        def poll_again():
+            calls.append("first")
+            scheduler.run_pending()
+
+        first = scheduler.every().hour.do(poll_again)
+        second = scheduler.every().hour.do(lambda: calls.append("second"))
+        due = datetime.datetime.now() - datetime.timedelta(seconds=1)
+        first.next_run = due
+        second.next_run = due
+        scheduler.run_pending()
+        assert calls == ["first", "second"]
+        assert not first.should_run
+        assert not second.should_run
+
+    def test_run_pending_can_retry_after_job_raises(self):
+        scheduler = schedule.Scheduler()
+        calls = []
+
+        def fail_once():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("try again")
+
+        job = scheduler.every().hour.do(fail_once)
+        job.next_run = datetime.datetime.now() - datetime.timedelta(seconds=1)
+        with self.assertRaisesRegex(RuntimeError, "try again"):
+            scheduler.run_pending()
+        assert job.should_run
+        scheduler.run_pending()
+        assert calls == [1, 1]
+        assert not job.should_run
+
+    def test_scheduler_copied_during_poll_can_run_pending(self):
+        scheduler = schedule.Scheduler()
+        copies = []
+        job = scheduler.every().hour.do(lambda: copies.append(copy.deepcopy(scheduler)))
+        job.next_run = datetime.datetime.now() - datetime.timedelta(seconds=1)
+        scheduler.run_pending()
+        assert len(copies) == 1
+        copies[0].run_pending()
+        assert len(copies) == 2
+        assert not copies[0].jobs[0].should_run
+
     def test_scheduler_can_be_pickled_and_copied(self):
         scheduler = schedule.Scheduler()
         job = scheduler.every(10).minutes.do(print)
