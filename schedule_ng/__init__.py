@@ -744,7 +744,11 @@ class Job:
         if isinstance(until_time, datetime.datetime):
             cancel_after = until_time
         elif isinstance(until_time, datetime.timedelta):
-            cancel_after = datetime.datetime.now() + until_time
+            if until_time < datetime.timedelta(0):
+                raise ScheduleValueError(
+                    "Cannot schedule a job to run until a time in the past"
+                )
+            cancel_after = _now_utc() + until_time
         elif isinstance(until_time, datetime.time):
             cancel_after = datetime.datetime.combine(
                 datetime.datetime.now(), until_time
@@ -778,7 +782,13 @@ class Job:
             raise ScheduleValueError(
                 "Cannot schedule a job to run until a time in the past"
             )
-        self.cancel_after = cancel_after
+        # Keep duration deadlines exposed as naive local datetimes, including
+        # fold=1 when the elapsed deadline lands in the repeated hour.
+        self.cancel_after = (
+            cancel_after.astimezone().replace(tzinfo=None)
+            if isinstance(until_time, datetime.timedelta)
+            else cancel_after
+        )
         return self
 
     def do(self, job_func: Callable[..., Any], *args: Any, **kwargs: Any) -> Self:

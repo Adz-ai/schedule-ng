@@ -10,6 +10,11 @@ Unreleased
   saving time ends, a future aware deadline is accepted and an elapsed aware
   deadline is rejected even if their wall-clock times suggest the opposite.
 
+- **Behaviour change:** ``until(timedelta(...))`` measures elapsed time across
+  DST changes. Its public deadline stays a naive local datetime, preserving
+  the repeated-hour ``fold``. Negative durations are rejected before datetime
+  arithmetic; durations outside the UTC datetime range raise ``OverflowError``.
+
 1.5.0 (2026-10-10)
 ++++++++++++++++++
 

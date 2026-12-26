@@ -463,6 +463,95 @@ class SchedulerTests(TestCase):
             assert mock_job.call_count == 1
             assert job not in schedule.jobs
 
+    def test_until_timedelta_uses_elapsed_time(self):
+        cases = (
+            ((2024, 10, 27, 2, 45), 0, datetime.timedelta(minutes=30)),
+            ((2024, 10, 27, 2, 30), 0, datetime.timedelta(hours=1)),
+            ((2024, 3, 31, 1, 30), 0, datetime.timedelta(hours=2)),
+            ((2024, 1, 15, 12, 0), 0, datetime.timedelta(hours=1)),
+            ((2024, 10, 27, 2, 30), 1, datetime.timedelta(hours=1)),
+            ((2024, 10, 27, 2, 30), 1, datetime.timedelta(0)),
+        )
+        for start, fold, duration in cases:
+            with self.subTest(start=start, fold=fold, duration=duration):
+                with mock_datetime(*start, zone=TZ_BERLIN, fold=fold):
+                    expected = schedule._now_utc() + duration
+                    deadline = every().minute.until(duration).cancel_after
+                    self.assertIsNone(deadline.tzinfo)
+                    self.assertEqual(
+                        deadline.astimezone(datetime.timezone.utc), expected
+                    )
+
+    def test_until_timedelta_preserves_deadline_fold(self):
+        with mock_datetime(2024, 10, 27, 2, 45, zone=TZ_BERLIN, fold=0):
+            deadline = every().minute.until(datetime.timedelta(minutes=30)).cancel_after
+            self.assertIsNone(deadline.tzinfo)
+            self.assertEqual(deadline, datetime.datetime(2024, 10, 27, 2, 15))
+            # Naive equality alone ignores fold and cannot prove the instant.
+            self.assertEqual(deadline.fold, 1)
+            self.assertEqual(
+                deadline.astimezone(datetime.timezone.utc), utc(2024, 10, 27, 1, 15)
+            )
+
+    def test_until_timedelta_stops_at_elapsed_deadline(self):
+        cases = (
+            (
+                (2024, 10, 27, 0, 45),
+                datetime.timedelta(minutes=30),
+                15,
+                utc(2024, 10, 27, 2, 31),
+                [utc(2024, 10, 27, 1, 0), utc(2024, 10, 27, 1, 15)],
+            ),
+            (
+                (2024, 3, 31, 0, 30),
+                datetime.timedelta(hours=2),
+                30,
+                utc(2024, 3, 31, 2, 31),
+                [
+                    utc(2024, 3, 31, 1, 0),
+                    utc(2024, 3, 31, 1, 30),
+                    utc(2024, 3, 31, 2, 0),
+                    utc(2024, 3, 31, 2, 30),
+                ],
+            ),
+        )
+        for start, duration, interval, end, expected in cases:
+            with self.subTest(start=start):
+                scheduler = schedule.Scheduler()
+                local = utc(*start).astimezone(ZoneInfo("Europe/Berlin"))
+                with mock_datetime(
+                    local.year,
+                    local.month,
+                    local.day,
+                    local.hour,
+                    local.minute,
+                    zone=TZ_BERLIN,
+                    fold=local.fold,
+                ):
+                    scheduler.every(interval).minutes.until(duration).do(
+                        make_mock_job()
+                    )
+                self.assertEqual(
+                    poll_across(scheduler, TZ_BERLIN, utc(*start), end), expected
+                )
+                self.assertEqual(scheduler.jobs, [])
+
+    def test_until_negative_timedelta_rejected_before_utc_underflow(self):
+        with mock_datetime(2024, 1, 1, 13, 0, zone=TZ_BERLIN):
+            local_now = datetime.datetime.now()
+            for duration in (
+                datetime.datetime(1, 1, 1, 0, 30) - local_now,
+                datetime.timedelta.min,
+            ):
+                with self.subTest(duration=duration):
+                    with self.assertRaisesRegex(ScheduleValueError, "time in the past"):
+                        every().minute.until(duration)
+
+    def test_until_unrepresentable_timedelta_overflows(self):
+        with mock_datetime(2024, 1, 1, 13, 0, zone=TZ_BERLIN):
+            with self.assertRaises(OverflowError):
+                every().minute.until(datetime.timedelta.max)
+
     def test_until_time(self):
         mock_job = make_mock_job()
         # Check argument parsing
@@ -1917,10 +2006,11 @@ def poll_across(
             fold=local.fold,
         ):
             ran = len(runs)
+            scheduled = len(scheduler.jobs)
             for job in scheduler.jobs:
                 job.job_func.func.side_effect = lambda t=now_utc: runs.append(t)
             scheduler.run_pending()
-            assert len(runs) - ran <= len(scheduler.jobs)
+            assert len(runs) - ran <= scheduled
         now_utc += step
     return runs
 
