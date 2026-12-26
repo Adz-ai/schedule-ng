@@ -784,11 +784,15 @@ class Job:
             )
         # Keep duration deadlines exposed as naive local datetimes, including
         # fold=1 when the elapsed deadline lands in the repeated hour.
-        self.cancel_after = (
-            cancel_after.astimezone().replace(tzinfo=None)
-            if isinstance(until_time, datetime.timedelta)
-            else cancel_after
-        )
+        if isinstance(until_time, datetime.timedelta):
+            local_deadline = cancel_after.astimezone().replace(tzinfo=None)
+            # astimezone(None) loses fold on CPython's fixed-offset result.
+            # Restore the second occurrence if the default round trip differs.
+            if local_deadline.astimezone(_UTC) != cancel_after:
+                local_deadline = local_deadline.replace(fold=1)
+            self.cancel_after = local_deadline
+        else:
+            self.cancel_after = cancel_after
         return self
 
     def do(self, job_func: Callable[..., Any], *args: Any, **kwargs: Any) -> Self:

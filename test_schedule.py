@@ -552,6 +552,37 @@ class SchedulerTests(TestCase):
             with self.assertRaises(OverflowError):
                 every().minute.until(datetime.timedelta.max)
 
+    def test_until_timedelta_local_conversion_preserves_instant(self):
+        # CPython astimezone(None) returns a fixed-offset local datetime
+        # with fold=0. Emulate that detail, rather than the helper's ZoneInfo.
+        for start, fold, duration in (
+            ((2024, 10, 27, 2, 45), 0, datetime.timedelta(minutes=30)),
+            ((2024, 10, 27, 2, 30), 1, datetime.timedelta(0)),
+            ((2024, 3, 31, 1, 30), 0, datetime.timedelta(hours=2)),
+            ((2024, 1, 15, 12, 0), 0, datetime.timedelta(hours=1)),
+        ):
+            with self.subTest(start=start, fold=fold):
+                with mock_datetime(*start, zone=TZ_BERLIN, fold=fold):
+                    original = datetime.datetime.astimezone
+
+                    def fixed_local(moment, tz=None, _original=original):
+                        converted = _original(moment, tz)
+                        if tz is None:
+                            converted = converted.replace(
+                                tzinfo=datetime.timezone(converted.utcoffset()), fold=0
+                            )
+                        return converted
+
+                    with mock.patch.object(
+                        datetime.datetime, "astimezone", fixed_local
+                    ):
+                        expected = schedule._now_utc() + duration
+                        deadline = every().minute.until(duration).cancel_after
+                        self.assertIsNone(deadline.tzinfo)
+                        self.assertEqual(
+                            deadline.astimezone(datetime.timezone.utc), expected
+                        )
+
     def test_until_time(self):
         mock_job = make_mock_job()
         # Check argument parsing
