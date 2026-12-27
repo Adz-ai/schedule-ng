@@ -3,6 +3,13 @@
 History
 -------
 
+Unreleased
+++++++++++
+
+- **Behaviour change:** daily jobs using the system local timezone now move
+  skipped wall times forward through daylight-saving gaps, matching explicit
+  timezones. They previously could run before the gap instead.
+
 1.5.0 (2026-10-10)
 ++++++++++++++++++
 
