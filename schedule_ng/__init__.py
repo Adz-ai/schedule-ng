@@ -1148,7 +1148,11 @@ def _localize(wall: datetime.datetime, tz: datetime.tzinfo | None) -> datetime.d
     when clocks jump from 02:00 to 03:00.
     """
     if tz is None:
-        return wall.replace(fold=0).astimezone(_UTC)
+        moment = wall.replace(fold=0).astimezone(_UTC)
+        # Native astimezone() can map a skipped time backwards. Shift it
+        # forward by the gap, leaving valid and already-forward times alone.
+        backward_shift = wall - moment.astimezone().replace(tzinfo=None)
+        return moment + max(backward_shift, datetime.timedelta(0))
     if hasattr(tz, "localize"):
         # pytz timezones need localize() to pick the correct UTC offset.
         import pytz

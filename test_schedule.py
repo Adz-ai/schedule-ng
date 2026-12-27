@@ -1,6 +1,8 @@
 """Unit tests for schedule.py"""
 
 import datetime
+from contextlib import contextmanager
+import os
 import functools
 import copy
 import io
@@ -9,7 +11,7 @@ import pickle
 import threading
 import time
 import struct
-from unittest import mock, TestCase
+from unittest import mock, TestCase, skipUnless
 from zoneinfo import ZoneInfo
 
 # Silence "missing docstring", "method could be a function",
@@ -2505,3 +2507,138 @@ class BetweenTests(TestCase):
                 "Every 1 hour on weekdays between 22:00 and 06:00 do job_fun() "
                 "(last run: [never], next run: 2024-01-19 22:00:00)"
             )
+
+
+@skipUnless(hasattr(time, "tzset"), "native local timezone requires time.tzset")
+class NativeLocalTimezoneTests(TestCase):
+    @contextmanager
+    def native_timezone(self, zone):
+        # Keep real datetime conversions: mock_datetime simulates local time
+        # with ZoneInfo and does not exercise the OS-local conversion path.
+        try:
+            with mock.patch.dict(os.environ, {"TZ": zone}):
+                time.tzset()
+                yield
+        finally:
+            time.tzset()
+
+    def test_native_localize_gap_moves_forward(self):
+        cases = [
+            ("Europe/Dublin", (2024, 3, 31, 1, 0), (2024, 3, 31, 1, 0)),
+            ("Europe/Dublin", (2024, 3, 31, 1, 30), (2024, 3, 31, 1, 30)),
+            ("Europe/Berlin", (2024, 3, 31, 2, 30), (2024, 3, 31, 1, 30)),
+            ("Australia/Lord_Howe", (2024, 10, 6, 2, 15), (2024, 10, 5, 15, 45)),
+        ]
+        for zone, wall, expected in cases:
+            with self.subTest(zone=zone, wall=wall), self.native_timezone(zone):
+                self.assertEqual(
+                    schedule._localize(datetime.datetime(*wall), None), utc(*expected)
+                )
+
+    def test_native_localize_fold_uses_first_occurrence(self):
+        cases = [
+            ("Europe/Dublin", (2024, 10, 27, 1, 30), (2024, 10, 27, 0, 30)),
+            ("Europe/Berlin", (2024, 10, 27, 2, 30), (2024, 10, 27, 0, 30)),
+            ("America/New_York", (2024, 11, 3, 1, 30), (2024, 11, 3, 5, 30)),
+            ("Australia/Lord_Howe", (2024, 4, 7, 1, 45), (2024, 4, 6, 14, 45)),
+        ]
+        for zone, wall, expected in cases:
+            for fold in (0, 1):
+                with self.subTest(zone=zone, fold=fold), self.native_timezone(zone):
+                    self.assertEqual(
+                        schedule._localize(datetime.datetime(*wall, fold=fold), None),
+                        utc(*expected),
+                    )
+
+    def test_native_localize_gap_edges_and_ordinary_times(self):
+        cases = [
+            ("Europe/Dublin", (2024, 3, 31, 0, 59, 59), (2024, 3, 31, 0, 59, 59)),
+            ("Europe/Dublin", (2024, 3, 31, 2, 0), (2024, 3, 31, 1, 0)),
+            ("Europe/Berlin", (2024, 3, 31, 1, 59, 59), (2024, 3, 31, 0, 59, 59)),
+            ("Europe/Berlin", (2024, 3, 31, 3, 0), (2024, 3, 31, 1, 0)),
+            (
+                "Australia/Lord_Howe",
+                (2024, 10, 6, 1, 59, 59),
+                (2024, 10, 5, 15, 29, 59),
+            ),
+            ("Australia/Lord_Howe", (2024, 10, 6, 2, 30), (2024, 10, 5, 15, 30)),
+            ("UTC", (2024, 1, 1, 0, 0), (2024, 1, 1, 0, 0)),
+            ("UTC", (1970, 1, 1, 0, 0), (1970, 1, 1, 0, 0)),
+            ("UTC", (1969, 12, 31, 23, 59, 59), (1969, 12, 31, 23, 59, 59)),
+        ]
+        for zone, wall, expected in cases:
+            with self.subTest(zone=zone, wall=wall), self.native_timezone(zone):
+                self.assertEqual(
+                    schedule._localize(datetime.datetime(*wall), None), utc(*expected)
+                )
+
+    def test_native_local_daily_job_moves_through_gap(self):
+        cases = [
+            (
+                "Europe/Dublin",
+                utc(2024, 3, 30, 12),
+                "01:30",
+                utc(2024, 3, 31, 1, 30),
+                datetime.datetime(2024, 3, 31, 2, 30),
+                datetime.datetime(2024, 4, 1, 1, 30),
+            ),
+            (
+                "Europe/Berlin",
+                utc(2024, 3, 30, 12),
+                "02:30",
+                utc(2024, 3, 31, 1, 30),
+                datetime.datetime(2024, 3, 31, 3, 30),
+                datetime.datetime(2024, 4, 1, 2, 30),
+            ),
+            (
+                "Australia/Lord_Howe",
+                utc(2024, 10, 5, 0),
+                "02:15",
+                utc(2024, 10, 5, 15, 45),
+                datetime.datetime(2024, 10, 6, 2, 45),
+                datetime.datetime(2024, 10, 7, 2, 15),
+            ),
+        ]
+        for zone, now, at, expected, local, next_local in cases:
+            with self.subTest(zone=zone), self.native_timezone(zone):
+                clock = [now]
+                calls = []
+                scheduler = schedule.Scheduler()
+                with mock.patch.object(
+                    schedule, "_now_utc", side_effect=lambda clock=clock: clock[0]
+                ):
+                    job = (
+                        scheduler.every()
+                        .day.at(at)
+                        .do(lambda calls=calls, clock=clock: calls.append(clock[0]))
+                    )
+                    self.assertEqual(job.next_run, local)
+                    clock[0] = expected - datetime.timedelta(seconds=1)
+                    scheduler.run_pending()
+                    self.assertEqual(calls, [])
+                    clock[0] = expected
+                    scheduler.run_pending()
+                    self.assertEqual(calls, [expected])
+                    self.assertIsNone(job.last_run.tzinfo)
+                    self.assertEqual(job.next_run, next_local)
+
+    def test_native_local_daily_job_runs_once_in_fold(self):
+        with self.native_timezone("Europe/Dublin"):
+            clock = [utc(2024, 10, 26, 12)]
+            calls = []
+            scheduler = schedule.Scheduler()
+            with mock.patch.object(
+                schedule, "_now_utc", side_effect=lambda clock=clock: clock[0]
+            ):
+                job = (
+                    scheduler.every()
+                    .day.at("01:30")
+                    .do(lambda calls=calls, clock=clock: calls.append(clock[0]))
+                )
+                self.assertEqual(job.next_run, datetime.datetime(2024, 10, 27, 1, 30))
+                clock[0] = utc(2024, 10, 27, 0, 30)
+                scheduler.run_pending()
+                clock[0] += datetime.timedelta(hours=1)
+                scheduler.run_pending()
+                self.assertEqual(calls, [utc(2024, 10, 27, 0, 30)])
+                self.assertEqual(job.next_run, datetime.datetime(2024, 10, 28, 1, 30))
