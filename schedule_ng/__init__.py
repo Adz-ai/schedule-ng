@@ -1157,7 +1157,9 @@ def _localize(wall: datetime.datetime, tz: datetime.tzinfo | None) -> datetime.d
         try:
             aware = tz.localize(wall, is_dst=None)
         except pytz.AmbiguousTimeError:
-            aware = tz.localize(wall, is_dst=True)
+            # DST status does not identify the first occurrence in zones
+            # with negative DST, such as Europe/Dublin in winter.
+            aware = min(tz.localize(wall, is_dst=True), tz.localize(wall, is_dst=False))
         except pytz.NonExistentTimeError:
             aware = tz.localize(wall, is_dst=False)
         return aware.astimezone(_UTC)
