@@ -744,7 +744,11 @@ class Job:
         if isinstance(until_time, datetime.datetime):
             cancel_after = until_time
         elif isinstance(until_time, datetime.timedelta):
-            cancel_after = datetime.datetime.now() + until_time
+            if until_time < datetime.timedelta(0):
+                raise ScheduleValueError(
+                    "Cannot schedule a job to run until a time in the past"
+                )
+            cancel_after = _now_utc() + until_time
         elif isinstance(until_time, datetime.time):
             cancel_after = datetime.datetime.combine(
                 datetime.datetime.now(), until_time
@@ -773,16 +777,22 @@ class Job:
                 "until() takes a string, datetime.datetime, datetime.timedelta, "
                 "datetime.time parameter"
             )
-        now = (
-            datetime.datetime.now(tz=cancel_after.tzinfo)
-            if cancel_after.tzinfo is not None
-            else datetime.datetime.now()
-        )
+        now = _now_utc() if cancel_after.tzinfo is not None else datetime.datetime.now()
         if cancel_after < now:
             raise ScheduleValueError(
                 "Cannot schedule a job to run until a time in the past"
             )
-        self.cancel_after = cancel_after
+        # Keep duration deadlines exposed as naive local datetimes, including
+        # fold=1 when the elapsed deadline lands in the repeated hour.
+        if isinstance(until_time, datetime.timedelta):
+            local_deadline = cancel_after.astimezone().replace(tzinfo=None)
+            # astimezone(None) loses fold on CPython's fixed-offset result.
+            # Restore the second occurrence if the default round trip differs.
+            if local_deadline.astimezone(_UTC) != cancel_after:
+                local_deadline = local_deadline.replace(fold=1)
+            self.cancel_after = local_deadline
+        else:
+            self.cancel_after = cancel_after
         return self
 
     def do(self, job_func: Callable[..., Any], *args: Any, **kwargs: Any) -> Self:
